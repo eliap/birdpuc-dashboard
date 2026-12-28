@@ -2,6 +2,7 @@ import { STATION_REGISTER, GRAPHQL_ENDPOINT, REVIEWS_ENDPOINT } from './config.j
 import { MISIDENTIFIED_SPECIES } from './misids.js';
 import { THREATENED_SPECIES } from './threatened.js';
 import { initReview2, TAG_PREFIX } from './review2.js';
+import { combineReviews } from './votes.js';
 
 // DOM refs
 const tbody = document.getElementById('overview-table-body');
@@ -91,8 +92,9 @@ function threatBadge(t, size = 'xs') {
 
 // Review state for a station + species: 'confirmed' if any clip was confirmed,
 // 'incorrect' if every reviewed clip was marked incorrect, otherwise 'unconfirmed'.
+// Disputed clips count as neither.
 function reviewState(stationId, speciesId) {
-    const rows = cachedReviews.filter(r => String(r.stationId) === String(stationId) && String(r.speciesId) === String(speciesId));
+    const rows = reviewClips().filter(r => String(r.stationId) === String(stationId) && String(r.speciesId) === String(speciesId));
     if (rows.some(r => r.status === 'confirmed')) return 'confirmed';
     if (rows.length && rows.every(r => r.status === 'incorrect')) return 'incorrect';
     return 'unconfirmed';
@@ -1329,28 +1331,33 @@ async function loadSpeciesData() {
 }
 
 // ─── Review System ───
-let cachedReviews = [];
+let reviewRows = [];        // raw sheet rows, several per clip; see votes.js
+let clipCache = null;
+const reviewClips = () => clipCache = clipCache || combineReviews(reviewRows);  // one record per clip
 let cachedTagRows = [];     // species tags for Review2 live in the same sheet; see review2.js
 let reviewsFailed = false;
 
 function getReviewerName() {
     let name = localStorage.getItem('birdpuc-reviewer');
     if (!name) {
-        name = prompt('Enter your name (used to track who flagged/reviewed detections):');
+        name = prompt('Enter your first and last name (used to track who flagged/reviewed detections):');
         if (name) localStorage.setItem('birdpuc-reviewer', name.trim());
     }
     return name ? name.trim() : 'Anonymous';
 }
 
-async function fetchReviews() {
+// stillWanted: lets a background refresh drop its answer if something was saved in the meantime
+async function fetchReviews(stillWanted = () => true) {
     try {
         const res = await fetch(REVIEWS_ENDPOINT);
         const data = await res.json();
         const isTag = r => String(r.detectionId).startsWith(TAG_PREFIX);
-        cachedReviews = data.filter(r => !isTag(r));
+        if (!stillWanted()) return reviewClips();
+        reviewRows = data.filter(r => !isTag(r));
+        clipCache = null;
         cachedTagRows = data.filter(isTag);
         reviewsFailed = false;
-        return cachedReviews;
+        return reviewClips();
     } catch (err) {
         console.error('Error fetching reviews:', err);
         reviewsFailed = true;
@@ -1406,6 +1413,8 @@ async function submitReview(detectionId, status, correction) {
     return result.success;
 }
 
+// Old Review View, hidden from the menu. It saves one shared answer per clip, so it must be moved
+// to per-person answers (votes.js) before it is ever shown again.
 async function loadReviews() {
     reviewList.innerHTML = '<div class="py-12 text-center text-slate-500"><span class="animate-pulse">Loading reviews...</span></div>';
     const reviews = await fetchReviews();
@@ -1530,7 +1539,7 @@ function displayReviews(reviews) {
 }
 
 reviewFilter.addEventListener('change', () => {
-    displayReviews(cachedReviews);
+    displayReviews(reviewClips());
 });
 
 // ─── Analysis View ──────────────────────────────────────────────────────────
@@ -2233,13 +2242,15 @@ const review2 = initReview2({
     endpoint: GRAPHQL_ENDPOINT,
     playClip, threatInfo, threatBadge, fetchReviews, postReview, getReviewerName,
     reviewsFailed: () => reviewsFailed,
-    getReviews: () => cachedReviews,
+    getReviewRows: () => reviewRows,
+    rowsChanged: () => { clipCache = null; },
     getTagRows: () => cachedTagRows,
     getProject: () => projectFilter.value
 });
 
 // Boot
-if (new URLSearchParams(location.search).get('view') === 'analysis') {
+const bootView = new URLSearchParams(location.search).get('view');
+if (bootView === 'analysis') {
     // Standalone Analysis page, reached at /analysis (see analysis/index.html)
     const home = new URL('.', import.meta.url).href;
     history.replaceState(null, '', home + 'analysis/');
@@ -2249,4 +2260,10 @@ if (new URLSearchParams(location.search).get('view') === 'analysis') {
     setView('analysis');
 } else {
     renderTable();
+    if (bootView === 'settle') {
+        // Unlisted address where disputed clips can be settled (see settle/index.html)
+        history.replaceState(null, '', new URL('settle/', import.meta.url).href);
+        review2.allowSettling();
+        setView('review2');
+    }
 }

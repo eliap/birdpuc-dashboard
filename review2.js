@@ -1,10 +1,12 @@
 // Review View (review2 in the code): review a whole species across every PUC that heard it.
 //
 // Saves through the existing Apps Script endpoint, using its "flag" and "review" actions:
-//   - a clip verdict is a normal Reviews row (flagged first if the clip has no row yet)
+//   - each person's answer on a clip is its own Reviews row, as is a settled dispute (see votes.js)
 //   - a species tag is a Reviews row whose detectionId is "species-tag-<speciesId>" and whose
 //     status is needs_review (open), species_done (finished) or species_untagged (removed).
 // app.js keeps tag rows out of the old Review View, which is hidden from the menu.
+
+import { combineReviews, nameKey, voteId, settleId } from './votes.js';
 
 export const TAG_PREFIX = 'species-tag-';
 const DONE = 'species_done', UNTAGGED = 'species_untagged', OPEN = 'needs_review';
@@ -13,7 +15,7 @@ const PLAY = '<path d="M8 5v14l11-7z"/>';
 const PAUSE = '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>';
 
 // deps: { stations, endpoint, playClip, threatInfo, threatBadge, fetchReviews, reviewsFailed,
-//         getReviews, getTagRows, postReview, getReviewerName, getProject }
+//         getReviewRows, rowsChanged, getTagRows, postReview, getReviewerName, getProject }
 export function initReview2(deps) {
     const root = document.getElementById('review2-view');
     const $ = name => root.querySelector(`[data-r2="${name}"]`);
@@ -29,14 +31,17 @@ export function initReview2(deps) {
     let playing = null, audio = null;
 
     // Changes show immediately and stay here until the sheet has accepted them
-    const pending = new Map();   // detectionId (or tag id) -> { status, correction, run, failed }
-    const chains = new Map();    // detectionId (or tag id) -> promise, so saves for one row stay in order
+    const pending = new Map();   // row id -> { status, correction, run, failed }, plus { clip, row } for clips
+    const chains = new Map();    // row id -> promise, so saves for one row stay in order
+
+    let settling = false;        // true at /settle, where disputed clips can be settled
+    let saves = 0, lastRead = 0;
 
     root.innerHTML = `
         <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
             <p data-r2="saving" role="status" class="text-sm text-slate-500"></p>
             <label class="text-sm text-slate-600">Reviewing as
-                <input data-r2="who" class="ml-1 w-40 bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-sm" placeholder="Your name"></label>
+                <input data-r2="who" class="ml-1 w-48 bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-sm" placeholder="First and last name"></label>
         </div>
         <div class="grid md:grid-cols-[17rem_1fr] gap-6 items-start">
             <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
@@ -87,25 +92,42 @@ export function initReview2(deps) {
 
     // ─── Review state ───
     const spec = id => species.find(s => s.id === String(id));
-    const rowsFor = id => deps.getReviews().filter(r => String(r.detectionId) === String(id));
-    // {status, correction} for a reviewed clip, or null
-    function verdict(id) {
-        const p = pending.get(String(id));
-        if (p) return p.status === OPEN ? null : p;
-        return rowsFor(id).find(r => r.status === 'confirmed' || r.status === 'incorrect') || null;
+    const myKey = () => nameKey(localStorage.getItem('birdpuc-reviewer'));
+
+    // One record per clip, including answers still on their way to the sheet
+    let records = null, byId = null, builtFrom = null;
+    const changed = () => { records = null; };
+    function clipRecords() {
+        const rows = deps.getReviewRows();
+        if (records && builtFrom === rows) return records;
+        const waiting = new Map([...pending].filter(([, p]) => p.clip)), seen = new Set();
+        const overlay = (row, p) => ({ ...row, status: p.status, correction: p.correction ? `${p.who}: ${p.correction}` : '' });
+        const all = rows.map(r => {
+            const id = String(r.detectionId), p = waiting.get(id);
+            if (!p || seen.has(id)) return r;
+            seen.add(id);
+            return overlay(r, p);
+        });
+        waiting.forEach((p, id) => { if (!seen.has(id)) all.push(overlay({ ...p.row, detectionId: id, reviewer: p.who }, p)); });
+        builtFrom = rows;
+        records = combineReviews(all);
+        byId = new Map(records.map(r => [r.detectionId, r]));
+        return records;
     }
-    const flaggedRow = id => verdict(id) ? null : rowsFor(id).find(r => r.status === OPEN);
-    const speciesRows = (sp, st) => deps.getReviews().filter(r => String(r.speciesId) === String(sp) && (!st || String(r.stationId) === String(st)));
+    const record = id => { clipRecords(); return byId.get(String(id)) || null; };
+    const mine = id => record(id)?.votes.find(v => v.key === myKey()) || null;
+    const agreed = id => ['confirmed', 'incorrect'].includes(record(id)?.status);
+    const flagged = id => record(id)?.status === OPEN;
+    const speciesClips = (sp, st) => clipRecords().filter(r => String(r.speciesId) === String(sp) && (!st || String(r.stationId) === String(st)));
+    const failedSave = id => [...pending].find(([, p]) => p.failed && p.clip === String(id))?.[0];
 
     function tally(sp, st) {
-        const ids = new Set(speciesRows(sp, st).map(r => String(r.detectionId)));
-        for (const [id, p] of pending) if (p.sp === String(sp) && (!st || p.st === String(st))) ids.add(id);
-        let yes = 0, no = 0;
-        ids.forEach(id => { const v = verdict(id); if (v?.status === 'confirmed') yes++; else if (v?.status === 'incorrect') no++; });
-        return { yes, no };
+        const t = { confirmed: 0, incorrect: 0, maybe: 0, disputed: 0 };
+        speciesClips(sp, st).forEach(r => { if (r.status in t) t[r.status]++; });
+        return { yes: t.confirmed, no: t.incorrect, maybe: t.maybe, disputed: t.disputed };
     }
-    const tallyText = t => t.yes + t.no
-        ? `<span class="text-green-700">${t.yes} correct</span> · <span class="text-red-700">${t.no} incorrect</span>`
+    const tallyText = t => t.yes + t.no + t.maybe + t.disputed
+        ? `<span class="text-green-700">${t.yes} correct</span> · <span class="text-red-700">${t.no} incorrect</span>${t.maybe ? ` · <span class="text-amber-700">${t.maybe} maybe</span>` : ''}${t.disputed ? ` · <span class="text-purple-700 font-semibold">${t.disputed} disputed</span>` : ''}`
         : '<span class="text-slate-400">no clips reviewed</span>';
 
     // 'open' | 'done' | null. A species with clips waiting is open even if nobody tagged it,
@@ -116,15 +138,17 @@ export function initReview2(deps) {
         const status = p?.status || row?.status;
         if (status === OPEN) return 'open';
         const closedAt = p ? Infinity : row ? new Date(row.reviewedAt || 0).getTime() : -1;
-        if (speciesRows(sp).some(r => flaggedRow(r.detectionId) && new Date(r.flaggedAt || 0).getTime() > closedAt)) return 'open';
+        if (speciesClips(sp).some(r => r.status === OPEN && r.flaggedAt > closedAt)) return 'open';
+        if (!status && (tally(sp).disputed || tally(sp).maybe)) return 'open';
         return status === DONE ? 'done' : null;
     }
 
     // ─── Saving ───
     function queue(id, change, flagBody, rows) {
         id = String(id);
-        const who = deps.getReviewerName();
+        const who = change.who = deps.getReviewerName();
         $('who').value = localStorage.getItem('birdpuc-reviewer') || '';
+        saves++;
         change.run = () => {
             change.failed = false;
             const next = (chains.get(id) || Promise.resolve()).then(async () => {
@@ -134,6 +158,7 @@ export function initReview2(deps) {
                     if (!res?.success) throw new Error('flag not saved');
                     row = { ...flagBody, detectionId: id, reviewer: who, status: OPEN, correction: '', flaggedAt: new Date().toISOString(), reviewedAt: '' };
                     rows().push(row);
+                    deps.rowsChanged();
                 }
                 if (row.status !== change.status || change.status !== OPEN || row.correction) {
                     const res = await deps.postReview({ action: 'review', detectionId: id, status: change.status, correction: change.correction || '', reviewedBy: who });
@@ -141,24 +166,38 @@ export function initReview2(deps) {
                     row.status = change.status;
                     row.correction = change.correction ? `${who}: ${change.correction}` : '';
                     row.reviewedAt = new Date().toISOString();
+                    deps.rowsChanged();
                 }
                 if (pending.get(id) === change) pending.delete(id);
-            }).catch(err => { console.error('Review2 save failed:', err); change.failed = true; }).then(render);
+            }).catch(err => { console.error('Review2 save failed:', err); change.failed = true; }).then(() => { changed(); render(); });
             chains.set(id, next);
         };
         pending.set(id, change);
+        changed();
         change.run();
     }
 
-    function setVerdict(clip, status, correction = '') {
+    function saveClip(clip, rowId, status, correction = '') {
         const st = deps.stations.find(s => s.id === openSite), s = spec(selected);
-        queue(clip.id, { status, correction, sp: s.id, st: st.id }, {
+        const row = {
             stationName: st.name, stationId: st.id, speciesName: s.commonName, speciesId: s.id,
             timestamp: clip.timestamp, audioUrl: clip.soundscape?.url || '',
             startTime: clip.soundscape?.startTime || 0, endTime: clip.soundscape?.endTime || 3,
             score: clip.score, confidence: clip.confidence
-        }, deps.getReviews);
+        };
+        queue(rowId, { status, correction, clip: String(clip.id), row }, row, deps.getReviewRows);
         render();
+    }
+    const setVerdict = (clip, status, correction) => saveClip(clip, voteId(clip.id, localStorage.getItem('birdpuc-reviewer')), status, correction);
+
+    // Answers are kept per person, so nobody can answer without a name
+    function haveName() {
+        if (!myKey()) deps.getReviewerName();
+        $('who').value = localStorage.getItem('birdpuc-reviewer') || '';
+        if (myKey()) return true;
+        $('who').focus();
+        $('saving').innerHTML = '<span class="text-red-700 font-semibold">Enter your name to save answers.</span>';
+        return false;
     }
 
     function setTag(s, status) {
@@ -197,7 +236,8 @@ export function initReview2(deps) {
         const nodes = clips.get(`${sp}|${st}`)?.nodes || [];
         const seen = new Set(nodes.map(n => String(n.id)));
         const extra = [];
-        speciesRows(sp, st).forEach(r => {
+        const first = n => record(n.id)?.status === 'disputed' ? 2 : flagged(n.id) ? 1 : 0;  // disputed clips, then flagged ones, go on top
+        speciesClips(sp, st).forEach(r => {
             const id = String(r.detectionId);
             if (seen.has(id)) return;
             seen.add(id);
@@ -205,8 +245,8 @@ export function initReview2(deps) {
                 soundscape: { url: r.audioUrl, startTime: Number(r.startTime) || 0, endTime: Number(r.endTime) || 3 } });
         });
         return [...nodes, ...extra]
-            .filter(n => (!strong || n.score >= 7) && (!hideReviewed || !verdict(n.id) || String(n.id) === asking || pending.get(String(n.id))?.failed))
-            .sort((a, b) => (!!flaggedRow(b.id) - !!flaggedRow(a.id)) || new Date(b.timestamp) - new Date(a.timestamp));
+            .filter(n => (!strong || n.score >= 7 || first(n) === 2) && (!hideReviewed || !agreed(n.id) || String(n.id) === asking || failedSave(n.id)))
+            .sort((a, b) => (first(b) - first(a)) || new Date(b.timestamp) - new Date(a.timestamp));
     }
 
     function renderList() {
@@ -216,14 +256,33 @@ export function initReview2(deps) {
                 <span class="block text-xs text-slate-500 mt-0.5">${tallyText(tally(s.id))}</span>
             </button>`;
         const byName = (a, b) => a.commonName.localeCompare(b.commonName);
-        const open = species.filter(s => tagState(s.id) === 'open').sort(byName);
-        const done = species.filter(s => tagState(s.id) === 'done').sort(byName);
-        $('list').innerHTML = (open.map(button).join('') || '<p class="px-4 py-6 text-sm text-slate-400">Nothing waiting. Tag a species above, or from a PUC\'s timeline in Data View.</p>')
-            + (done.length ? `<h3 class="px-4 pt-4 pb-1 text-xs font-semibold text-slate-500 border-t border-slate-100">Finished</h3>${done.map(button).join('')}` : '');
+        // At /settle, species with disputed clips come first, whatever their tag says
+        const disputed = settling ? species.filter(s => tally(s.id).disputed).sort(byName) : [];
+        const rest = species.filter(s => !disputed.includes(s));
+        const open = rest.filter(s => tagState(s.id) === 'open').sort(byName);
+        const done = rest.filter(s => tagState(s.id) === 'done').sort(byName);
+        const heading = text => `<h3 class="px-4 pt-4 pb-1 text-xs font-semibold text-slate-500 border-t border-slate-100">${text}</h3>`;
+        $('list').innerHTML = (settling ? heading('Disputed') + (disputed.map(button).join('') || '<p class="px-4 py-3 text-sm text-slate-400">No disputed clips.</p>') + heading('For review') : '')
+            + (open.map(button).join('') || '<p class="px-4 py-6 text-sm text-slate-400">Nothing waiting. Tag a species above, or from a PUC\'s timeline in Data View.</p>')
+            + (done.length ? heading('Finished') + done.map(button).join('') : '');
     }
 
+    // Who said what, and whether they agree
+    const word = status => status === 'maybe' ? '<span class="text-amber-700 font-semibold">maybe correct</span>' : status === 'confirmed' ? '<span class="text-green-700 font-semibold">correct</span>' : '<span class="text-red-700 font-semibold">incorrect</span>';
+    function answers(r) {
+        if (!r?.votes.length && !r?.settled) return '';
+        const label = r.settled ? `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">Settled as ${word(r.settled.status)}</span>`
+            : r.status === 'disputed' ? '<span class="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 font-semibold">Disputed</span>' : '';
+        return `<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 mt-1">${label}${r.votes.map(v =>
+            `<span>${esc(v.name)}: ${word(v.status)}${v.note ? ` <i>(${esc(v.note)})</i>` : ''}</span>`).join('')}</div>`;
+    }
+    const settle = (id, r, status, label) => {
+        const on = r.settled?.status === status;
+        return `<button data-settle="${status}" data-id="${esc(id)}" aria-pressed="${on}" class="px-3 py-1 rounded-lg font-semibold border ${on ? 'bg-purple-700 text-white border-purple-700' : 'bg-white text-purple-700 border-purple-200 hover:bg-purple-50'}">${label}</button>`;
+    };
+
     function clipRow(n) {
-        const id = String(n.id), v = verdict(id), f = flaggedRow(id), p = pending.get(id);
+        const id = String(n.id), r = record(id), v = mine(id), f = r?.status === OPEN ? r : null, failed = failedSave(id);
         const scoreColor = n.score >= 7 ? 'text-green-600' : n.score >= 5 ? 'text-amber-600' : 'text-red-500';
         const mark = (status, label, on, off) => `<button data-mark="${status}" data-id="${esc(id)}" aria-pressed="${v?.status === status}" class="px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${v?.status === status ? on : off}">${label}</button>`;
         return `<div class="py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -235,14 +294,17 @@ export function initReview2(deps) {
                     <span>${Math.round(n.confidence * 100)}% conf</span>
                     <a class="text-teal-600 font-semibold hover:underline" target="_blank" rel="noopener" href="https://app.birdweather.com/detections/${encodeURIComponent(id)}">BirdWeather ↗</a>
                     ${f ? `<span class="text-amber-700 font-semibold">Flagged by ${esc(f.reviewer || 'someone')}</span>` : ''}
-                    ${p?.failed ? `<button data-retry="${esc(id)}" class="text-red-700 font-semibold underline">Not saved. Retry</button>` : ''}
+                    ${failed ? `<button data-retry="${esc(failed)}" class="text-red-700 font-semibold underline">Not saved. Retry</button>` : ''}
                 </div>
-                ${v?.correction && asking !== id ? `<div class="text-xs text-slate-600 mt-0.5 italic">${esc(v.correction)}</div>` : ''}
+                ${answers(r)}
             </div>
             <div class="flex gap-2">
                 ${mark('confirmed', 'Correct', 'bg-green-600 text-white border-green-600', 'bg-white text-green-700 border-green-200 hover:bg-green-50')}
+                ${mark('maybe', 'Maybe correct', 'bg-amber-600 text-white border-amber-600', 'bg-white text-amber-700 border-amber-200 hover:bg-amber-50')}
                 ${mark('incorrect', 'Incorrect', 'bg-red-600 text-white border-red-600', 'bg-white text-red-700 border-red-200 hover:bg-red-50')}
             </div>
+            ${settling && (r?.status === 'disputed' || r?.settled) ? `<div class="basis-full flex flex-wrap items-center gap-2 md:pl-12 text-xs text-slate-600">
+                <span class="font-semibold text-purple-700">Final answer:</span>${settle(id, r, 'confirmed', 'Correct')}${settle(id, r, 'incorrect', 'Incorrect')}</div>` : ''}
             ${asking === id ? `<form data-what="${esc(id)}" class="basis-full flex flex-wrap gap-2 md:pl-12">
                 <input name="what" list="r2-species" aria-label="What is it actually?" placeholder="What is it actually? (optional)" class="flex-1 min-w-[12rem] border border-slate-200 rounded-lg px-3 py-1.5 text-sm">
                 <button class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-700 text-white">Save</button></form>` : ''}
@@ -253,6 +315,8 @@ export function initReview2(deps) {
         const open = openSite === st.id, t = tally(s.id, st.id), c = clips.get(`${s.id}|${st.id}`);
         const rows = open ? clipList(s.id, st.id) : [];
         const chip = t.yes ? '<span class="text-xs font-semibold text-green-700">✓ Confirmed here</span>'
+            : t.disputed ? '<span class="text-xs font-semibold text-purple-700">Disputed</span>'
+            : t.maybe ? '<span class="text-xs font-semibold text-amber-700">Maybe here</span>'
             : t.no ? '<span class="text-xs font-semibold text-red-700">Incorrect so far</span>' : '';
         const footer = c?.loading ? '<p class="py-3 text-sm text-slate-500 animate-pulse">Loading clips…</p>'
             : c?.error ? '<button data-more class="mt-2 text-sm font-semibold text-red-700 underline">Clips did not load. Try again</button>'
@@ -321,11 +385,21 @@ export function initReview2(deps) {
         stop();
         selected = String(id); openSite = null; asking = null;
         render();
+        readOthers();
         const want = selected;
         loadSites(want).then(() => { if (selected === want) renderDetail(); }).catch(err => {
             console.error('Site error:', err);
             if (selected === want) $('detail').innerHTML = '<p class="p-8 text-sm text-red-700">Could not load the sites from BirdWeather. Select the species again to retry.</p>';
         });
+    }
+
+    // Pick up what other people have answered since the sheet was last read
+    async function readOthers() {
+        if (pending.size || Date.now() - lastRead < 20000) return;
+        lastRead = Date.now();
+        const before = saves;
+        await deps.fetchReviews(() => saves === before);
+        render();
     }
 
     async function load() {
@@ -338,9 +412,10 @@ export function initReview2(deps) {
                 pending.size ? null : deps.fetchReviews()
             ]);
             // Without the sheet we can't tell what is already reviewed, and would save duplicates
+            lastRead = Date.now();
             if (deps.reviewsFailed()) throw new Error('Reviews sheet did not load');
             if (data) species = data.topSpecies.map(x => ({ ...x.species, id: String(x.species.id) }));
-            deps.getReviews().concat(deps.getTagRows()).forEach(r => {
+            clipRecords().concat(deps.getTagRows()).forEach(r => {
                 if (r.speciesId && !spec(r.speciesId)) species.push({ id: String(r.speciesId), commonName: String(r.speciesName), scientificName: '' });
             });
             root.querySelector('#r2-species').innerHTML = species.map(s => s.commonName).sort().map(n => `<option value="${esc(n)}">`).join('');
@@ -364,6 +439,7 @@ export function initReview2(deps) {
         if (el === $('who')) {
             const name = el.value.trim();
             if (name) localStorage.setItem('birdpuc-reviewer', name); else localStorage.removeItem('birdpuc-reviewer');
+            render();   // the highlighted answers are this person's own
         } else if (el === $('add')) {
             const name = el.value.trim().toLowerCase(), s = species.find(x => x.commonName.toLowerCase() === name);
             $('add-msg').classList.toggle('hidden', !name || !!s);
@@ -396,6 +472,7 @@ export function initReview2(deps) {
             asking = null;
             openSite = openSite === d.site ? null : d.site;
             renderDetail();
+            if (openSite) readOthers();
             if (openSite && !clips.has(`${selected}|${openSite}`)) loadClips(selected, openSite);
         } else if (d.play) {
             const clip = clipList(selected, openSite).find(n => String(n.id) === d.play);
@@ -403,11 +480,16 @@ export function initReview2(deps) {
         } else if (d.mark) {
             const clip = clipList(selected, openSite).find(n => String(n.id) === d.id);
             if (!clip) return;
-            // Clicking the active verdict undoes it: the clip goes back to "needs review"
-            const undo = verdict(d.id)?.status === d.mark;
+            // Clicking your active answer withdraws it. Other people's answers are never touched.
+            if (!haveName()) return;
+            const undo = mine(d.id)?.status === d.mark;
             asking = !undo && d.mark === 'incorrect' ? d.id : null;
             setVerdict(clip, undo ? OPEN : d.mark);
             if (asking) root.querySelector('[data-what] input')?.focus({ preventScroll: true });
+        } else if (d.settle) {
+            const clip = clipList(selected, openSite).find(n => String(n.id) === d.id);
+            if (!clip || !haveName()) return;
+            saveClip(clip, settleId(d.id), record(d.id).settled?.status === d.settle ? OPEN : d.settle);
         } else if (d.retry) { pending.get(d.retry)?.run(); render(); }
         else if ('retryAll' in d) { [...pending.values()].filter(p => p.failed).forEach(p => p.run()); render(); }
         else if ('more' in d) loadClips(selected, openSite);
@@ -417,6 +499,7 @@ export function initReview2(deps) {
 
     return {
         show,
+        allowSettling() { settling = true; },
         hide: stop,
         projectChanged() { stop(); if (loaded) renderDetail(); },
         refresh() { stop(); clips.clear(); sites.clear(); openSite = null; species = []; return show().then(() => { if (loaded && selected) select(selected); }); },
