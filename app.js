@@ -313,8 +313,10 @@ async function fetchStationData(station) {
             }
         }
         if (!json.errors && json.data.dailyDetectionCounts) {
+            // A 7-day period touches 8 dates, so count only the latest 7. BirdWeather's dates are in UTC.
+            const firstDay = new Date(Date.now() - 6 * 86400000).toISOString().split('T')[0];
             for (const day of json.data.dailyDetectionCounts) {
-                if (day.total > 0) daysActive++;
+                if (day.total > 0 && day.date >= firstDay) daysActive++;
             }
         }
         // Last check-in, or last detection if that was later
