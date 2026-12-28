@@ -66,12 +66,14 @@
         <!-- Controls Bar -->
         <div class="mb-6 flex flex-col sm:flex-row sm:flex-wrap items-center gap-4">
             <!-- View Toggle -->
-            <div class="inline-flex max-w-full flex-shrink-0 rounded-lg border border-slate-200 shadow-sm overflow-x-auto whitespace-nowrap">
+            <div id="view-toggle" class="inline-flex max-w-full flex-shrink-0 rounded-lg border border-slate-200 shadow-sm overflow-x-auto whitespace-nowrap">
                 <button id="status-view-btn" class="px-4 py-2 text-sm font-semibold bg-teal-600 text-white transition-all">Status View</button>
                 <button id="data-view-btn" class="px-4 py-2 text-sm font-semibold bg-white text-slate-600 hover:bg-slate-50 transition-all">Data View</button>
-                <button id="review-view-btn" class="px-4 py-2 text-sm font-semibold bg-white text-slate-600 hover:bg-slate-50 transition-all">Review View</button>
-                <button id="review2-view-btn" class="px-4 py-2 text-sm font-semibold bg-white text-slate-600 hover:bg-slate-50 transition-all">Review2 View</button>
-                <button id="analysis-view-btn" class="px-4 py-2 text-sm font-semibold bg-white text-slate-600 hover:bg-slate-50 transition-all">Analysis View</button>
+                <!-- Old Review View: kept but hidden from the menu -->
+                <button id="review-view-btn" class="hidden px-4 py-2 text-sm font-semibold bg-white text-slate-600 hover:bg-slate-50 transition-all">Review View</button>
+                <button id="review2-view-btn" class="px-4 py-2 text-sm font-semibold bg-white text-slate-600 hover:bg-slate-50 transition-all">Review View</button>
+                <!-- Not in the menu: opened at /analysis -->
+                <button id="analysis-view-btn" class="hidden px-4 py-2 text-sm font-semibold bg-white text-slate-600 hover:bg-slate-50 transition-all">Analysis View</button>
             </div>
 
             <div class="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 max-w-full">
@@ -264,10 +266,10 @@
             </div>
         </div>
 
-        <!-- Review2 View: whole-species review, built by review2.js -->
+        <!-- Review View (review2): whole-species review, built by review2.js -->
         <div id="review2-view" class="hidden"></div>
 
-        <!-- Review View -->
+        <!-- Old Review View (hidden from the menu) -->
         <div id="review-view" class="hidden">
             <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
                 <div class="bg-teal-50 px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">

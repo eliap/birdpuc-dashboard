@@ -1,10 +1,10 @@
-// Review2 View: review a whole species across every PUC that heard it.
+// Review View (review2 in the code): review a whole species across every PUC that heard it.
 //
 // Saves through the existing Apps Script endpoint, using its "flag" and "review" actions:
 //   - a clip verdict is a normal Reviews row (flagged first if the clip has no row yet)
 //   - a species tag is a Reviews row whose detectionId is "species-tag-<speciesId>" and whose
 //     status is needs_review (open), species_done (finished) or species_untagged (removed).
-// app.js keeps tag rows out of the original Review View.
+// app.js keeps tag rows out of the old Review View, which is hidden from the menu.
 
 export const TAG_PREFIX = 'species-tag-';
 const DONE = 'species_done', UNTAGGED = 'species_untagged', OPEN = 'needs_review';

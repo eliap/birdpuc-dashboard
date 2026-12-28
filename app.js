@@ -1694,6 +1694,9 @@ function landcoverJsonFilename(radiusM) {
     return radiusM === 1000 ? 'landcover.json' : `landcover_${radiusM}.json`;
 }
 
+// Resolved against this script, because the Analysis page's address is /analysis/
+const fetchLandcover = file => fetch(new URL(file, import.meta.url));
+
 async function fetchSpeciesForAnalysis(station, dateFrom, dateTo) {
     const period = { from: dateFrom, to: dateTo };
     const query = `
@@ -1753,7 +1756,7 @@ async function loadAnalysisView() {
     currentBufferRadius = radiusM;
     const lcFile = landcoverJsonFilename(radiusM);
     try {
-        const resp = await fetch(lcFile);
+        const resp = await fetchLandcover(lcFile);
         if (!resp.ok) throw new Error(`${lcFile} not found (${resp.status})`);
         landcoverData = await resp.json();
     } catch (err) {
@@ -2138,7 +2141,7 @@ document.getElementById('apply-analysis-params')?.addEventListener('click', asyn
         const lcFile = landcoverJsonFilename(radiusM);
         if (statusEl) statusEl.textContent = `Loading ${lcFile}...`;
         try {
-            const resp = await fetch(lcFile);
+            const resp = await fetchLandcover(lcFile);
             if (!resp.ok) throw new Error(`${lcFile} not found`);
             landcoverData = await resp.json();
             currentBufferRadius = radiusM;
@@ -2236,4 +2239,14 @@ const review2 = initReview2({
 });
 
 // Boot
-renderTable();
+if (new URLSearchParams(location.search).get('view') === 'analysis') {
+    // Standalone Analysis page, reached at /analysis (see analysis/index.html)
+    const home = new URL('.', import.meta.url).href;
+    history.replaceState(null, '', home + 'analysis/');
+    document.title = 'BirdPuc Analysis';
+    document.getElementById('view-toggle').outerHTML =
+        `<a href="${home}" class="text-sm font-semibold text-teal-700 hover:underline">← Back to dashboard</a>`;
+    setView('analysis');
+} else {
+    renderTable();
+}
