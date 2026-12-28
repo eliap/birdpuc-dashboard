@@ -1,6 +1,7 @@
 import { STATION_REGISTER, GRAPHQL_ENDPOINT, REVIEWS_ENDPOINT } from './config.js';
 import { MISIDENTIFIED_SPECIES } from './misids.js';
 import { THREATENED_SPECIES } from './threatened.js';
+import { initReview2, TAG_PREFIX } from './review2.js';
 
 // DOM refs
 const tbody = document.getElementById('overview-table-body');
@@ -16,6 +17,8 @@ const misidControl = document.getElementById('misid-control');
 const misidToggle = document.getElementById('misid-toggle');
 const reviewViewBtn = document.getElementById('review-view-btn');
 const reviewView = document.getElementById('review-view');
+const review2ViewBtn = document.getElementById('review2-view-btn');
+const review2View = document.getElementById('review2-view');
 const reviewList = document.getElementById('review-list');
 const reviewFilter = document.getElementById('review-filter');
 const analysisViewBtn = document.getElementById('analysis-view-btn');
@@ -210,11 +213,12 @@ function populateProjectFilter() {
 }
 
 // ─── View Toggle ───
-const allViewBtns = [statusViewBtn, dataViewBtn, reviewViewBtn, analysisViewBtn];
-const allViews = { status: statusView, data: dataView, review: reviewView, analysis: analysisView };
+const allViewBtns = [statusViewBtn, dataViewBtn, reviewViewBtn, review2ViewBtn, analysisViewBtn];
+const allViews = { status: statusView, data: dataView, review: reviewView, review2: review2View, analysis: analysisView };
 
 function setView(view) {
     currentView = view;
+    if (view !== 'review2') review2.hide();
 
     // Hide all views
     Object.values(allViews).forEach(v => v.classList.add('hidden'));
@@ -233,7 +237,7 @@ function setView(view) {
 
     // Activate selected view
     allViews[view].classList.remove('hidden');
-    const activeBtn = { status: statusViewBtn, data: dataViewBtn, review: reviewViewBtn, analysis: analysisViewBtn }[view];
+    const activeBtn = { status: statusViewBtn, data: dataViewBtn, review: reviewViewBtn, review2: review2ViewBtn, analysis: analysisViewBtn }[view];
     activeBtn.classList.add('bg-teal-600', 'text-white');
     activeBtn.classList.remove('bg-white', 'text-slate-600', 'hover:bg-slate-50');
 
@@ -242,6 +246,9 @@ function setView(view) {
         else displayCards(projectFilter.value);
     } else if (view === 'review') {
         loadReviews();
+    } else if (view === 'review2') {
+        if (currentAudio) { currentAudio.pause(); currentAudio = null; }
+        review2.show();
     } else if (view === 'analysis') {
         loadAnalysisView();
     }
@@ -250,6 +257,7 @@ function setView(view) {
 statusViewBtn.addEventListener('click', () => setView('status'));
 dataViewBtn.addEventListener('click', () => setView('data'));
 reviewViewBtn.addEventListener('click', () => setView('review'));
+review2ViewBtn.addEventListener('click', () => setView('review2'));
 analysisViewBtn.addEventListener('click', () => setView('analysis'));
 
 // ─── Status View (existing) ───
@@ -619,7 +627,8 @@ function openTimelineModal(station, stationIndex) {
 
             html += `
                 <div class="species-row">
-                    <button class="species-expand-btn w-full flex items-center justify-between py-2 px-3 rounded-lg hover:bg-teal-50 transition-colors text-left"
+                    <div class="flex items-center gap-1">
+                    <button class="species-expand-btn flex-1 min-w-0 flex items-center justify-between py-2 px-3 rounded-lg hover:bg-teal-50 transition-colors text-left"
                             data-species-id="${entry.speciesId}" data-species-name="${entry.commonName}" data-station-id="${station.id}" data-installed="${station.installed || ''}">
                         <div class="flex-1 min-w-0">
                             <span class="text-slate-800 font-medium">${entry.commonName}</span>
@@ -633,6 +642,9 @@ function openTimelineModal(station, stationIndex) {
                             </svg>
                         </div>
                     </button>
+                    <button class="species-tag-btn flex-shrink-0 px-2 py-1 rounded-lg text-xs font-semibold border ${tagBtnClass(review2.isTagged(entry.speciesId))}"
+                            data-species-id="${entry.speciesId}" title="Review this species at every PUC that heard it">${review2.isTagged(entry.speciesId) ? 'Open review' : 'Tag species'}</button>
+                    </div>
                     <div class="species-detections hidden pl-3 pr-3 pb-2"></div>
                 </div>
             `;
@@ -640,10 +652,35 @@ function openTimelineModal(station, stationIndex) {
         html += `</div>`;
         timelineContent.innerHTML = html;
 
+        // Tag a whole species for Review2, or jump to its review if already tagged
+        timelineContent.querySelectorAll('.species-tag-btn').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const entry = timeline.find(t => String(t.speciesId) === btn.dataset.speciesId);
+                if (review2.isTagged(entry.speciesId)) {
+                    closeTimelineModal();
+                    setView('review2');
+                    review2.open(entry.speciesId);
+                    return;
+                }
+                const paint = (label, tagged) => {
+                    btn.textContent = label;
+                    btn.className = `species-tag-btn flex-shrink-0 px-2 py-1 rounded-lg text-xs font-semibold border ${tagBtnClass(tagged)}`;
+                };
+                // Without the sheet we can't tell whether it is already tagged
+                if (reviewsFailed) await fetchReviews();
+                if (reviewsFailed) { paint('Not saved. Retry', false); return; }
+                btn.disabled = true;
+                paint('Saving…', true);
+                const ok = await review2.tag({ id: entry.speciesId, commonName: entry.commonName, scientificName: entry.scientificName });
+                btn.disabled = false;
+                paint(ok ? 'Open review' : 'Not saved. Open review', true);
+            });
+        });
+
         // Attach expand handlers
         timelineContent.querySelectorAll('.species-expand-btn').forEach(btn => {
             btn.addEventListener('click', async () => {
-                const detDiv = btn.parentElement.querySelector('.species-detections');
+                const detDiv = btn.closest('.species-row').querySelector('.species-detections');
                 const chevron = btn.querySelector('.expand-chevron');
 
                 // Toggle
@@ -762,6 +799,10 @@ function openTimelineModal(station, stationIndex) {
             });
         });
     });
+}
+
+function tagBtnClass(tagged) {
+    return tagged ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50';
 }
 
 function closeTimelineModal() {
@@ -1289,6 +1330,8 @@ async function loadSpeciesData() {
 
 // ─── Review System ───
 let cachedReviews = [];
+let cachedTagRows = [];     // species tags for Review2 live in the same sheet; see review2.js
+let reviewsFailed = false;
 
 function getReviewerName() {
     let name = localStorage.getItem('birdpuc-reviewer');
@@ -1303,10 +1346,14 @@ async function fetchReviews() {
     try {
         const res = await fetch(REVIEWS_ENDPOINT);
         const data = await res.json();
-        cachedReviews = data;
-        return data;
+        const isTag = r => String(r.detectionId).startsWith(TAG_PREFIX);
+        cachedReviews = data.filter(r => !isTag(r));
+        cachedTagRows = data.filter(isTag);
+        reviewsFailed = false;
+        return cachedReviews;
     } catch (err) {
         console.error('Error fetching reviews:', err);
+        reviewsFailed = true;
         return [];
     }
 }
@@ -2128,6 +2175,7 @@ projectFilter.addEventListener('change', () => {
         updateLatestDeployHint();
         refreshAnalysisCharts();
     }
+    else if (currentView === 'review2') review2.projectChanged();
     else displayCards(projectFilter.value);
 });
 
@@ -2163,6 +2211,8 @@ document.getElementById('refresh-btn').addEventListener('click', () => {
         renderTable();
     } else if (currentView === 'review') {
         loadReviews();
+    } else if (currentView === 'review2') {
+        review2.refresh();
     } else if (currentView === 'analysis') {
         analysisLoaded = false;
         loadAnalysisView();
@@ -2172,6 +2222,17 @@ document.getElementById('refresh-btn').addEventListener('click', () => {
         cachedNewestSpecies = [];
         loadSpeciesData();
     }
+});
+
+// ─── Review2 View ───
+const review2 = initReview2({
+    stations: STATION_REGISTER,
+    endpoint: GRAPHQL_ENDPOINT,
+    playClip, threatInfo, threatBadge, fetchReviews, postReview, getReviewerName,
+    reviewsFailed: () => reviewsFailed,
+    getReviews: () => cachedReviews,
+    getTagRows: () => cachedTagRows,
+    getProject: () => projectFilter.value
 });
 
 // Boot
