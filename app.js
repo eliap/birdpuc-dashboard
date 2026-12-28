@@ -278,6 +278,7 @@ async function fetchStationData(station) {
     const query = `
         query CheckStatus($stationId: ID!, $arrParam: [ID!]!, $period: InputDuration) {
             station(id: $stationId) {
+                latestDetectionAt
                 sensors {
                     system {
                         timestamp
@@ -316,11 +317,25 @@ async function fetchStationData(station) {
                 if (day.total > 0) daysActive++;
             }
         }
-        return { isLive, daysActive };
+        // Last check-in, or last detection if that was later
+        const seen = [json.data?.station?.sensors?.system?.timestamp, json.data?.station?.latestDetectionAt]
+            .filter(Boolean).map(t => new Date(t).getTime());
+        return { isLive, daysActive, lastOnline: seen.length ? Math.max(...seen) : null };
     } catch (err) {
         console.error(`Error for ${station.id}:`, err);
         return { isLive: false, daysActive: 0 };
     }
+}
+
+// "Last online 28 Oct 2026 / 61 days ago", in Victorian time wherever the page is opened
+function lastOnlineTag(time) {
+    if (!time) return '';
+    const inVic = (t, options) => new Date(t).toLocaleString('en-AU', { timeZone: 'Australia/Melbourne', ...options });
+    const dayNumber = t => Date.parse(new Date(t).toLocaleDateString('en-CA', { timeZone: 'Australia/Melbourne' })) / 86400000;
+    const days = dayNumber(Date.now()) - dayNumber(time);
+    const ago = days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`;
+    const full = inVic(time, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+    return `<div class="mt-1.5 text-xs text-slate-500 whitespace-nowrap" title="${full}">Last online <span class="font-semibold text-slate-700">${inVic(time, { day: 'numeric', month: 'short', year: 'numeric' })}</span><br>${ago}</div>`;
 }
 
 function displayTable(filterProject) {
@@ -345,7 +360,7 @@ function displayTable(filterProject) {
         tr.className = "hover:bg-slate-50 transition-colors duration-150";
         tr.innerHTML = `
             <td class="py-4 px-6 font-bold text-teal-800 whitespace-nowrap">${station.name}</td>
-            <td class="py-4 px-6 text-center">${statusBadge}</td>
+            <td class="py-4 px-6 text-center">${statusBadge}${data.isLive ? '' : lastOnlineTag(data.lastOnline)}</td>
             <td class="py-4 px-6 text-center">${activityBadge}</td>
             <td class="py-4 px-6 text-slate-700">${station.project}</td>
             <td class="py-4 px-6 text-slate-600">${station.site || '<span class="italic text-slate-400">Unassigned</span>'}</td>
