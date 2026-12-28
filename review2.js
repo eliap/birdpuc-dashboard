@@ -15,7 +15,7 @@ const PLAY = '<path d="M8 5v14l11-7z"/>';
 const PAUSE = '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>';
 
 // deps: { stations, endpoint, playClip, threatInfo, threatBadge, fetchReviews, reviewsFailed,
-//         getReviewRows, rowsChanged, getTagRows, postReview, getReviewerName, getProject }
+//         moved, getReviewRows, rowsChanged, getTagRows, postReview, getReviewerName, getProject }
 export function initReview2(deps) {
     const root = document.getElementById('review2-view');
     const $ = name => root.querySelector(`[data-r2="${name}"]`);
@@ -381,10 +381,18 @@ export function initReview2(deps) {
     }
 
     // ─── Actions ───
-    function select(id) {
+    function openClips() {
+        if (openSite && !clips.has(`${selected}|${openSite}`)) loadClips(selected, openSite);
+    }
+    function select(id, site = null) {
         stop();
-        selected = String(id); openSite = null; asking = null;
+        selected = spec(id) ? String(id) : null;
+        openSite = selected && deps.stations.some(s => s.id === site) ? site : null;
+        asking = null;
+        deps.moved();
         render();
+        if (!selected) return;
+        openClips();
         readOthers();
         const want = selected;
         loadSites(want).then(() => { if (selected === want) renderDetail(); }).catch(err => {
@@ -471,9 +479,10 @@ export function initReview2(deps) {
             stop();
             asking = null;
             openSite = openSite === d.site ? null : d.site;
+            deps.moved();
             renderDetail();
             if (openSite) readOthers();
-            if (openSite && !clips.has(`${selected}|${openSite}`)) loadClips(selected, openSite);
+            openClips();
         } else if (d.play) {
             const clip = clipList(selected, openSite).find(n => String(n.id) === d.play);
             if (clip) togglePlay(clip);
@@ -502,7 +511,7 @@ export function initReview2(deps) {
         allowSettling() { settling = true; },
         hide: stop,
         projectChanged() { stop(); if (loaded) renderDetail(); },
-        refresh() { stop(); clips.clear(); sites.clear(); openSite = null; species = []; return show().then(() => { if (loaded && selected) select(selected); }); },
+        refresh() { const site = openSite; stop(); clips.clear(); sites.clear(); species = []; return show().then(() => { if (loaded && selected) select(selected, site); }); },
         isTagged: speciesId => tagState(speciesId) === 'open',
         // Resolves to true once the sheet has accepted the tag
         tag(s) {
@@ -511,6 +520,7 @@ export function initReview2(deps) {
             return chains.get(id).then(() => !pending.has(id));
         },
         // Open the view on one species (used by the Data View timeline)
-        async open(speciesId) { stop(); selected = String(speciesId); openSite = null; asking = null; await show(); if (loaded) select(speciesId); }
+        async open(speciesId, site = null) { stop(); selected = String(speciesId); openSite = site; asking = null; await show(); if (loaded) select(speciesId, site); },
+        place: () => ({ species: selected, site: openSite })
     };
 }

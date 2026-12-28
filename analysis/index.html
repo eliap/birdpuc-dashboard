@@ -5,7 +5,7 @@
     <meta name="robots" content="noindex">
     <title>BirdPuc Analysis</title>
     <!-- Unlisted address for the Analysis page. The dashboard opens it, then puts /analysis/ back in the address bar. -->
-    <script>location.replace('../?view=analysis');</script>
+    <script>location.replace('../?view=analysis' + location.hash);</script>
 </head>
 <body><a href="../?view=analysis">Open the BirdPuc analysis page</a></body>
 </html>

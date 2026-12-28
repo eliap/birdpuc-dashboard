@@ -218,8 +218,19 @@ function populateProjectFilter() {
 const allViewBtns = [statusViewBtn, dataViewBtn, reviewViewBtn, review2ViewBtn, analysisViewBtn];
 const allViews = { status: statusView, data: dataView, review: reviewView, review2: review2View, analysis: analysisView };
 
+// Keep the view, project, species and site in the address, so reloading the page comes back to them
+const viewNames = { status: 'status', data: 'data', review2: 'review', analysis: 'analysis' };
+function rememberPlace() {
+    const place = new URLSearchParams();
+    place.set('view', viewNames[currentView] || 'status');
+    if (projectFilter.value !== 'all') place.set('project', projectFilter.value);
+    if (currentView === 'review2') Object.entries(review2.place()).forEach(([k, v]) => { if (v) place.set(k, v); });
+    history.replaceState(null, '', '#' + place);
+}
+
 function setView(view) {
     currentView = view;
+    rememberPlace();
     if (view !== 'review2') review2.hide();
 
     // Hide all views
@@ -2182,6 +2193,7 @@ document.getElementById('apply-analysis-params')?.addEventListener('click', asyn
 populateProjectFilter();
 
 projectFilter.addEventListener('change', () => {
+    rememberPlace();
     if (currentView === 'status') displayTable(projectFilter.value);
     else if (currentView === 'analysis') {
         updateLatestDeployHint();
@@ -2245,11 +2257,14 @@ const review2 = initReview2({
     getReviewRows: () => reviewRows,
     rowsChanged: () => { clipCache = null; },
     getTagRows: () => cachedTagRows,
-    getProject: () => projectFilter.value
+    getProject: () => projectFilter.value,
+    moved: () => { if (currentView === 'review2') rememberPlace(); }
 });
 
 // Boot
 const bootView = new URLSearchParams(location.search).get('view');
+const lastPlace = new URLSearchParams(location.hash.slice(1));
+if ([...projectFilter.options].some(o => o.value === lastPlace.get('project'))) projectFilter.value = lastPlace.get('project');
 if (bootView === 'analysis') {
     // Standalone Analysis page, reached at /analysis (see analysis/index.html)
     const home = new URL('.', import.meta.url).href;
@@ -2264,6 +2279,12 @@ if (bootView === 'analysis') {
         // Unlisted address where disputed clips can be settled (see settle/index.html)
         history.replaceState(null, '', new URL('settle/', import.meta.url).href);
         review2.allowSettling();
-        setView('review2');
     }
+    const view = lastPlace.get('view') || (bootView === 'settle' ? 'review' : 'status');
+    if (view === 'review') {
+        if (lastPlace.get('species')) review2.open(lastPlace.get('species'), lastPlace.get('site'));
+        setView('review2');
+    } else if (view === 'data') setView('data');
 }
+// A link to another view or species, opened in a tab that is already on the dashboard
+window.addEventListener('hashchange', () => location.reload());
